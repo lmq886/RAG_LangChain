@@ -13,11 +13,13 @@
           :class="{ active: chatStore.currentConversationId === conv.id }"
           @click="loadConversation(conv.id)"
         >
-          {{ conv.title || '新对话' }}
+          <span class="conv-title">{{ conv.title || '新对话' }}</span>
+          <button class="conv-delete" @click.stop="handleDeleteConv(conv.id)" title="删除">×</button>
         </div>
       </div>
       <div class="sidebar-footer">
         <router-link to="/knowledge-bases" class="nav-link">知识库管理</router-link>
+        <router-link v-if="isAdmin" to="/admin" class="nav-link">系统管理</router-link>
         <button class="logout-btn" @click="logout">退出登录</button>
       </div>
     </aside>
@@ -48,7 +50,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useChatStore } from '../stores/chat'
 import { useAuthStore } from '../stores/auth'
@@ -58,6 +60,11 @@ import MarkdownIt from 'markdown-it'
 const router = useRouter()
 const chatStore = useChatStore()
 const authStore = useAuthStore()
+
+const isAdmin = computed(() => {
+  const roles = authStore.user?.roles || []
+  return roles.includes('super_admin')
+})
 
 const inputText = ref('')
 const streaming = ref(false)
@@ -84,6 +91,11 @@ function newChat() {
   chatStore.startNewConversation()
   inputText.value = ''
   streamText.value = ''
+}
+
+async function handleDeleteConv(convId: number) {
+  if (!confirm('确定删除此对话？')) return
+  await chatStore.deleteConversation(convId)
 }
 
 function scrollToBottom() {
@@ -209,14 +221,13 @@ function logout() {
 }
 
 .conv-item {
-  padding: 12px;
+  display: flex;
+  align-items: center;
+  padding: 10px 12px;
   border-radius: 8px;
   cursor: pointer;
   margin-bottom: 4px;
   font-size: 14px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .conv-item:hover {
@@ -225,6 +236,32 @@ function logout() {
 
 .conv-item.active {
   background: #667eea;
+}
+
+.conv-title {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conv-delete {
+  display: none;
+  background: transparent;
+  border: none;
+  color: #aaa;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 4px;
+  line-height: 1;
+}
+
+.conv-item:hover .conv-delete {
+  display: block;
+}
+
+.conv-delete:hover {
+  color: #e74c3c;
 }
 
 .sidebar-footer {

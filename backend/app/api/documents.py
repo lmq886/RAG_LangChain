@@ -1,4 +1,5 @@
 import os
+import re
 import asyncio
 from pathlib import Path
 
@@ -15,6 +16,13 @@ from app.models.models import User, Document, KnowledgeBase
 from app.document.indexer import index_document
 
 router = APIRouter(tags=["文档"])
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".md", ".txt", ".csv", ".xlsx"}
+
+
+def sanitize_filename(filename: str) -> str:
+    filename = re.sub(r'[/\\:*?"<>|]', '_', filename)
+    return filename[:255]
 
 
 class DocResponse(BaseModel):
@@ -40,21 +48,34 @@ async def upload_doc(
     if not await permission_engine.can_admin_kb(user, kb_id, db):
         raise HTTPException(status_code=403, detail="无管理权限")
 
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的文件类型: {suffix}，允许: {', '.join(ALLOWED_EXTENSIONS)}"
+        )
+
+    content = await file.read()
+    if len(content) > settings.max_file_size_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"文件过大: {len(content) / 1024 / 1024:.1f}MB，最大: {settings.MAX_FILE_SIZE_MB}MB"
+        )
+
     result = await db.execute(select(KnowledgeBase).where(KnowledgeBase.id == kb_id))
     kb = result.scalar_one_or_none()
     if not kb:
         raise HTTPException(status_code=404, detail="知识库不存在")
 
+    safe_name = sanitize_filename(file.filename)
     upload_dir = Path(settings.UPLOAD_DIR) / str(kb_id)
     upload_dir.mkdir(parents=True, exist_ok=True)
-    file_path = upload_dir / file.filename
-    content = await file.read()
+    file_path = upload_dir / safe_name
     file_path.write_bytes(content)
 
-    suffix = Path(file.filename).suffix.lower()
     doc = Document(
         kb_id=kb_id,
-        filename=file.filename,
+        filename=safe_name,
         file_type=suffix.lstrip("."),
         file_size=len(content),
         status="processing",
@@ -93,6 +114,8 @@ async def list_docs(
 @router.get("/docs/{doc_id}/preview")
 async def preview_doc(
     doc_id: int,
+    offset: int = 0,
+    limit: int = 10000,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -108,7 +131,17 @@ async def preview_doc(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="文件不存在")
 
-    return {"filename": doc.filename, "content": file_path.read_text(encoding="utf-8", errors="ignore")}
+    file_size = file_path.stat().st_size
+    content = file_path.read_text(encoding="utf-8", errors="ignore")
+    content = content[offset:offset + limit]
+
+    return {
+        "filename": doc.filename,
+        "content": content,
+        "total_size": file_size,
+        "offset": offset,
+        "has_more": offset + limit < file_size,
+    }
 
 
 @router.delete("/docs/{doc_id}")
@@ -124,6 +157,12 @@ async def delete_doc(
 
     if not await permission_engine.can_admin_kb(user, doc.kb_id, db):
         raise HTTPException(status_code=403, detail="无管理权限")
+
+    from app.rag.vectorstore import delete_by_doc_id
+    try:
+        delete_by_doc_id(f"kb_{doc.kb_id}", doc_id)
+    except Exception:
+        pass
 
     file_path = Path(settings.UPLOAD_DIR) / str(doc.kb_id) / doc.filename
     if file_path.exists():

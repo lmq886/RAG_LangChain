@@ -20,6 +20,12 @@ const routes = [
     component: () => import('../views/KBView.vue'),
     meta: { requiresAuth: true },
   },
+  {
+    path: '/admin',
+    name: 'Admin',
+    component: () => import('../views/AdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true },
+  },
 ]
 
 const router = createRouter({
@@ -29,8 +35,16 @@ const router = createRouter({
 
 router.beforeEach((to) => {
   const authStore = useAuthStore()
+
   if (to.meta.requiresAuth !== false && !authStore.token) {
     return { name: 'Login' }
+  }
+
+  if (to.meta.requiresAdmin) {
+    const roles = authStore.user?.roles || []
+    if (!roles.includes('super_admin')) {
+      return { name: 'Chat' }
+    }
   }
 })
 

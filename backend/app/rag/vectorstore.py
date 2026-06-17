@@ -43,6 +43,15 @@ def list_collections() -> list[str]:
     return utility.list_collections()
 
 
+def delete_by_doc_id(collection_name: str, doc_id: int):
+    _ensure_connected()
+    if not utility.has_collection(collection_name):
+        return
+    col = Collection(collection_name)
+    col.load()
+    col.delete(f"doc_id == {doc_id}")
+
+
 def drop_collection(collection_name: str):
     _ensure_connected()
     if utility.has_collection(collection_name):

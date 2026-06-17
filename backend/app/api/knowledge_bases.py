@@ -1,3 +1,6 @@
+import shutil
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -6,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.core.permissions import permission_engine
+from app.core.config import settings
 from app.rag.vectorstore import create_collection_if_not_exists, drop_collection
 from app.models.models import User, KnowledgeBase, KBPermission
 
@@ -119,7 +123,13 @@ async def delete_kb(kb_id: int, user: User = Depends(get_current_user), db: Asyn
     kb = result.scalar_one_or_none()
     if not kb:
         raise HTTPException(status_code=404, detail="知识库不存在")
+
     drop_collection(kb.milvus_collection)
+
+    upload_dir = Path(settings.UPLOAD_DIR) / str(kb_id)
+    if upload_dir.exists():
+        shutil.rmtree(upload_dir, ignore_errors=True)
+
     await db.delete(kb)
     await db.commit()
     return {"detail": "已删除"}

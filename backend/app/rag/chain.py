@@ -1,8 +1,10 @@
 from typing import AsyncGenerator
 
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+
 from app.rag.llm import get_llm
 from app.rag.retriever import Retriever
-from app.core.desensitize import desensitize_engine
+from app.core.desensitize import desensitize_engine, StreamingRestorer
 from app.core.config import settings
 
 SYSTEM_PROMPT = """你是一个智能问答助手。请基于以下参考资料回答用户的问题。
@@ -12,6 +14,46 @@ SYSTEM_PROMPT = """你是一个智能问答助手。请基于以下参考资料�
 2. 如果参考资料中没有相关信息，请明确说明
 3. 回答时标注引用来源
 4. 使用中文回答"""
+
+QUERY_REWRITE_PROMPT = """基于以下对话历史，将用户的最新问题改写为一个独立、完整的检索查询。
+
+要求：
+1. 如果问题已经很完整，直接返回原问题
+2. 如果问题包含代词（它、这个、那个等）或省略，根据历史补全
+3. 只返回改写后的查询，不要添加任何解释
+
+对话历史：
+{history}
+
+最新问题：{query}
+
+改写后的查询："""
+
+
+async def rewrite_query(query: str, history: list[dict] | None = None) -> str:
+    if not history or len(history) < 2:
+        return query
+
+    history_text = ""
+    for msg in history[-6:]:
+        role = "用户" if msg["role"] == "user" else "助手"
+        history_text += f"{role}: {msg['content']}\n"
+
+    if not history_text.strip():
+        return query
+
+    llm = get_llm(streaming=False)
+    prompt = QUERY_REWRITE_PROMPT.format(history=history_text, query=query)
+
+    try:
+        response = await llm.ainvoke([HumanMessage(content=prompt)])
+        rewritten = response.content.strip()
+        if rewritten and len(rewritten) > 5:
+            return rewritten
+    except Exception:
+        pass
+
+    return query
 
 
 def build_context(results: list[dict]) -> str:
@@ -24,18 +66,33 @@ def build_context(results: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
+def build_sources(results: list[dict]) -> list[dict]:
+    sources = []
+    for r in results:
+        sources.append({
+            "doc_id": r["doc_id"],
+            "chunk_index": r["chunk_index"],
+            "score": r["score"],
+            "source_file": r["metadata"].get("source_file", ""),
+            "page": r["metadata"].get("page"),
+        })
+    return sources
+
+
 async def rag_stream(
     query: str,
     accessible_kb_ids: list[int],
     history: list[dict] | None = None,
     user_id: int | None = None,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[tuple[str, list[dict]], None]:
+    search_query = await rewrite_query(query, history)
+
     all_results = []
     for kb_id in accessible_kb_ids:
         collection_name = f"kb_{kb_id}"
         try:
             retriever = Retriever(collection_name, top_k=settings.RETRIEVAL_TOP_K)
-            results = retriever.retrieve(query)
+            results = retriever.retrieve(search_query)
             all_results.extend(results)
         except Exception:
             continue
@@ -43,13 +100,16 @@ async def rag_stream(
     all_results.sort(key=lambda x: x["score"], reverse=True)
     all_results = all_results[:settings.RETRIEVAL_TOP_K]
 
+    sources = build_sources(all_results)
     context = build_context(all_results) if all_results else "暂无相关参考资料。"
 
-    history_text = ""
+    history_messages = []
     if history:
         for msg in history[-5:]:
-            role = "用户" if msg["role"] == "user" else "助手"
-            history_text += f"{role}: {msg['content']}\n"
+            if msg["role"] == "user":
+                history_messages.append(HumanMessage(content=msg["content"]))
+            elif msg["role"] == "assistant":
+                history_messages.append(AIMessage(content=msg["content"]))
 
     llm = get_llm(streaming=True)
 
@@ -64,29 +124,25 @@ async def rag_stream(
         context_masked = context
         merged_map = {}
 
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+    lc_messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        *history_messages,
+        SystemMessage(content=f"参考资料:\n{context_masked}"),
+        HumanMessage(content=query_masked),
     ]
-    if history_text:
-        messages.append({"role": "system", "content": f"对话历史:\n{history_text}"})
-    messages.append({"role": "system", "content": f"参考资料:\n{context_masked}"})
-    messages.append({"role": "user", "content": query_masked})
-
-    from langchain_core.messages import HumanMessage, SystemMessage
-
-    lc_messages = []
-    for m in messages:
-        if m["role"] == "system":
-            lc_messages.append(SystemMessage(content=m["content"]))
-        else:
-            lc_messages.append(HumanMessage(content=m["content"]))
 
     full_response = ""
+    restorer = StreamingRestorer(merged_map) if merged_map else None
+
     async for chunk in llm.astream(lc_messages):
         token = chunk.content
         full_response += token
-        if merged_map:
-            restored = desensitize_engine.restore(token, merged_map)
-            yield restored
+        if restorer:
+            yield restorer.process(token), sources
         else:
-            yield token
+            yield token, sources
+
+    if restorer:
+        remaining = restorer.flush()
+        if remaining:
+            yield remaining, sources

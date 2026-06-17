@@ -124,4 +124,44 @@ class DesensitizeEngine:
         return text
 
 
+class StreamingRestorer:
+
+    def __init__(self, mapping: dict[str, str]):
+        self.mapping = mapping
+        self.buffer = ""
+        self.placeholders = set(mapping.keys())
+        self.max_len = max(len(p) for p in self.placeholders) if self.placeholders else 0
+
+    def process(self, token: str) -> str:
+        self.buffer += token
+        result = []
+
+        while self.buffer:
+            found = False
+            for placeholder in self.placeholders:
+                if placeholder in self.buffer:
+                    idx = self.buffer.index(placeholder)
+                    result.append(self.buffer[:idx])
+                    result.append(self.mapping[placeholder])
+                    self.buffer = self.buffer[idx + len(placeholder):]
+                    found = True
+                    break
+
+            if not found:
+                safe_len = len(self.buffer) - self.max_len
+                if safe_len > 0:
+                    result.append(self.buffer[:safe_len])
+                    self.buffer = self.buffer[safe_len:]
+                break
+
+        return "".join(result)
+
+    def flush(self) -> str:
+        result = self.buffer
+        self.buffer = ""
+        for placeholder, value in self.mapping.items():
+            result = result.replace(placeholder, value)
+        return result
+
+
 desensitize_engine = DesensitizeEngine()

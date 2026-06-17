@@ -24,5 +24,23 @@ export const useChatStore = defineStore('chat', () => {
     messages.value = []
   }
 
-  return { conversations, currentConversationId, messages, loading, fetchConversations, fetchMessages, startNewConversation }
+  async function deleteConversation(convId: number) {
+    await api.delete(`/api/conversations/${convId}`)
+    conversations.value = conversations.value.filter(c => c.id !== convId)
+    if (currentConversationId.value === convId) {
+      currentConversationId.value = null
+      messages.value = []
+    }
+  }
+
+  return {
+    conversations,
+    currentConversationId,
+    messages,
+    loading,
+    fetchConversations,
+    fetchMessages,
+    startNewConversation,
+    deleteConversation,
+  }
 })
