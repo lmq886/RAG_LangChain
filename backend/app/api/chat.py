@@ -60,7 +60,7 @@ async def chat(req: ChatRequest, request: Request, user: User = Depends(get_curr
 
         full_response = ""
         sources = []
-        async for chunk, chunk_sources in rag_stream(req.message, accessible_kb_ids, history, user.id):
+        async for chunk, chunk_sources in rag_stream(req.message, accessible_kb_ids, history, user.id, db, user):
             full_response += chunk
             if chunk_sources and not sources:
                 sources = chunk_sources

@@ -35,3 +35,4 @@ cd backend && alembic upgrade head
 - API 路由按模块拆分: `auth.py`, `chat.py`, `knowledge_bases.py`, `documents.py`, `history.py`
 - 前端状态管理用 Pinia: `stores/auth.ts`, `stores/chat.ts`, `stores/kb.ts`
 - 流式响应: 后端 SSE, 前端 fetch + ReadableStream
+- 更新记录: `update.md` 按时间顺序记录所有变更，每次改动追加新条目

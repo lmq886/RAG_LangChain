@@ -2,10 +2,13 @@ from typing import AsyncGenerator
 
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
+from sqlalchemy import select
 from app.rag.llm import get_llm
 from app.rag.retriever import Retriever
 from app.core.desensitize import desensitize_engine, StreamingRestorer
 from app.core.config import settings
+from app.core.permissions import permission_engine
+from app.models.models import User
 
 SYSTEM_PROMPT = """你是一个智能问答助手。请基于以下参考资料回答用户的问题。
 
@@ -84,6 +87,8 @@ async def rag_stream(
     accessible_kb_ids: list[int],
     history: list[dict] | None = None,
     user_id: int | None = None,
+    db = None,
+    user: User = None,
 ) -> AsyncGenerator[tuple[str, list[dict]], None]:
     search_query = await rewrite_query(query, history)
 
@@ -96,6 +101,15 @@ async def rag_stream(
             all_results.extend(results)
         except Exception:
             continue
+
+    # 文档级权限过滤
+    if user and db:
+        filtered_results = []
+        for result in all_results:
+            doc_id = result.get("doc_id")
+            if doc_id and not await permission_engine.is_doc_denied(user, doc_id, db):
+                filtered_results.append(result)
+        all_results = filtered_results
 
     all_results.sort(key=lambda x: x["score"], reverse=True)
     all_results = all_results[:settings.RETRIEVAL_TOP_K]

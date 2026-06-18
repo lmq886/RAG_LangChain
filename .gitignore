@@ -88,3 +88,5 @@ build/
 .nuxt/
 .next/
 .vuepress/dist/
+volumes/
+.mimocode/
